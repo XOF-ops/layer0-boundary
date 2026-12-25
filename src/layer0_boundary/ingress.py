@@ -1,23 +1,31 @@
-"""Dual-context Unicode 18.0 / UTS #39 Rev 34 & Markdown ingress scanner.
+"""Dual-context Unicode 18.0.0 / UTS #39 Rev 34 & Markdown ingress scanner.
 
 Pure Python stdlib (>=3.10). Scopes lexical rules by channel context:
-  - ``mode="json_key"`` / ``"identifier"``: zero-invisible policy + casefolded
-    confusable skeleton collision check against protected keys (+ opt-in
+  - ``mode="json_key"`` / ``"identifier"``: zero-invisible policy (vendored
+    Unicode 18.0.0 Default_Ignorable_Code_Point) + casefolded confusable
+    skeleton collision check (UTS #39 MA table) against protected keys (+ opt-in
     delimiter-isolated single math-Greek segment profile).
+  - ``mode="uri"``: recursive percent-decoding before applying strict URI,
+    traversal, invisible-char, and mixed-script identifier checks (blocks
+    ``files://payroll%2Ecsv`` pre-decode bypasses).
   - ``mode="markdown_prose"``: exact 3-entry UTS #51 RGI UK flag allowlist,
     contextual Emoji ZWJ, Unicode 18.0 §3.6.2 chained variation-selector run
-    blocking, atomic-segment script checking, and CommonMark §4.7 unused /
-    duplicate GFM link reference definition rejection.
+    blocking, atomic-segment script checking (allows bilingual Greek+Latin prose
+    and math symbols), and CommonMark §4.7 unused/duplicate GFM link ref checks.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Iterable, List, Optional, Set
+from urllib.parse import unquote
 
-# Guard CVE-2026-3276 (>4 consecutive combining marks) before unicodedata.normalize().
+from ._unicode_tables import CONFUSABLES_MA, is_default_ignorable
+
+# Guard CVE-2026-3276 (>4 consecutive Mn/Me combining marks) before unicodedata.normalize().
 _MAX_COMBINING_RUN = 4
+_MAX_UNQUOTE_PASSES = 5
 
 _RE_RGI_UK_FLAG = re.compile(
     r"\U0001F3F4\U000E0067\U000E0062"
@@ -27,7 +35,6 @@ _RE_RGI_UK_FLAG = re.compile(
 )
 _RE_BIDI = re.compile(r"[\u202a-\u202e\u2066-\u2069\u061c\u200e\u200f]")
 _RE_TAGS = re.compile(r"[\U000e0000-\U000e007f]")
-_RE_IGNORABLE_NON_ZWJ = re.compile(r"[\u00ad\u034f\u115f\u1160\u180e\u200b\u200c\u2060-\u2064\u3164\ufeff\uffa0]")
 _RE_PUA = re.compile(r"[\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]")
 _RE_VS_ANY = re.compile(r"[\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 _RE_VS_RUN = re.compile(r"[\ufe00-\ufe0f\U000e0100-\U000e01ef]{2,}")
@@ -55,38 +62,26 @@ _RE_LATEX_BLOCK = re.compile(r"\$\$[\s\S]+?\$\$")
 _RE_GFM_DEF = re.compile(r"(?m)^\s{0,3}\[([^\]]+)\]:\s*(\S+)")
 _RE_GFM_USE = re.compile(r"\[[^\]]*\]\[([^\]]+)\]|(?<!\!)\[([^\[\]]+)\](?!\()")
 _RE_ATOMIC_SPLIT = re.compile(r"[\s_\-./:,;!?()\[\]{}'\"`=+*<>\\|@#%^&~$]+")
+_RE_PATH_TRAVERSAL = re.compile(r"(?:^|[/\\])\.\.(?:[/\\]|$)")
 
 _MATH_GREEK = frozenset("αβγδεθλμνπρστφχψωΔΣΩ")
-
-# Minimal UTS #39 Rev 34 confusable skeleton table (Cyrillic, Greek, digit/letter spoofs).
-_CONFUSABLES = {
-    "\u0430": "a", "\u0410": "a", "\u0435": "e", "\u0415": "e",
-    "\u043e": "o", "\u041e": "o", "\u0440": "p", "\u0420": "p",
-    "\u0441": "c", "\u0421": "c", "\u0443": "y", "\u0423": "y",
-    "\u0445": "x", "\u0425": "x", "\u0456": "i", "\u0406": "i",
-    "\u0458": "j", "\u0455": "s", "\u0405": "s",
-    "\u0412": "b", "\u041a": "k", "\u041c": "m", "\u041d": "h",
-    "\u0422": "t",
-    "\u03b1": "a", "\u0391": "a", "\u03b2": "b", "\u0392": "b",
-    "\u0395": "e", "\u0396": "z", "\u0397": "h", "\u0399": "i",
-    "\u039a": "k", "\u039c": "m", "\u039d": "n",
-    "\u03bf": "o", "\u039f": "o", "\u03c1": "p", "\u03a1": "p",
-    "\u03f2": "c", "\u03c4": "t", "\u03a4": "t", "\u03a5": "y",
-    "\u03a7": "x", "\u03bd": "v",
-    "0": "o", "1": "l", "I": "l",
-}
+_ASCII_SPOOF_EXTRAS = {"0": "o", "1": "l", "I": "l"}
 
 
 def _has_combining_run(text: str, limit: int = _MAX_COMBINING_RUN) -> bool:
     run = 0
     for ch in text:
-        if unicodedata.category(ch) == "Mn":
+        if unicodedata.category(ch) in ("Mn", "Me"):
             run += 1
             if run > limit:
                 return True
         else:
             run = 0
     return False
+
+
+def _has_lone_surrogate(text: str) -> bool:
+    return any(0xD800 <= ord(c) <= 0xDFFF for c in text)
 
 
 def _char_script(ch: str) -> str:
@@ -141,18 +136,48 @@ def _check_vs_contextual(text: str) -> bool:
     return False
 
 
+def _has_disallowed_default_ignorable_prose(text: str) -> bool:
+    """Check Unicode 18.0.0 Default_Ignorable_Code_Point excluding valid ZWJ & VS15/16."""
+    for ch in text:
+        cp = ord(ch)
+        if cp in (0x200D, 0xFE0E, 0xFE0F):
+            continue
+        if is_default_ignorable(cp):
+            return True
+    return False
+
+
+def decode_uri_canonical(uri: str) -> str:
+    """Recursively percent-decode URI/path strings (capped to prevent decode loops)."""
+    cur = uri
+    for _ in range(_MAX_UNQUOTE_PASSES):
+        nxt = unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
 def internal_skeleton(text: str) -> str:
     """Casefolded UTS #39 confusable skeleton (guarded against CVE-2026-3276)."""
+    if _has_lone_surrogate(text):
+        raise ValueError("lone_surrogate_rejected")
     if _has_combining_run(text):
         raise ValueError("combining_mark_run_exceeded")
     nfd = unicodedata.normalize("NFD", text)
-    stripped = "".join(c for c in nfd if c != "\u200d" and not _RE_IGNORABLE_NON_ZWJ.fullmatch(c))
-    mapped = "".join(_CONFUSABLES.get(c, c) for c in stripped)
-    return unicodedata.normalize("NFD", mapped).casefold()
+    stripped = "".join(c for c in nfd if not is_default_ignorable(ord(c)))
+    mapped_parts: List[str] = []
+    for c in stripped:
+        if c in _ASCII_SPOOF_EXTRAS:
+            mapped_parts.append(_ASCII_SPOOF_EXTRAS[c])
+        elif c in CONFUSABLES_MA:
+            mapped_parts.append(CONFUSABLES_MA[c])
+        else:
+            mapped_parts.append(c)
+    return unicodedata.normalize("NFD", "".join(mapped_parts)).casefold()
 
 
 def _check_gfm_refs(text: str, errors: List[str]) -> None:
-    defs: List[str] = []
     seen: Set[str] = set()
     dup = False
     for m in _RE_GFM_DEF.finditer(text):
@@ -160,12 +185,10 @@ def _check_gfm_refs(text: str, errors: List[str]) -> None:
         if lbl in seen:
             dup = True
         seen.add(lbl)
-        defs.append(lbl)
-    if not defs:
+    if not seen:
         return
     if dup:
         errors.append("gfm_duplicate_link_ref")
-    # Remove definition lines before checking references
     body_only = _RE_GFM_DEF.sub("", text)
     used: Set[str] = set()
     for m in _RE_GFM_USE.finditer(body_only):
@@ -186,23 +209,37 @@ def scan_ingress(
     """Return list of violation codes (empty list == clean)."""
     if not isinstance(text, str):
         return ["non_string_input"]
+    if _has_lone_surrogate(text):
+        return ["lone_surrogate_rejected"]
     errors: List[str] = []
     if _has_combining_run(text):
         return ["combining_mark_run_cve_2026_3276"]
+
+    if mode == "uri":
+        decoded = decode_uri_canonical(text)
+        if _has_lone_surrogate(decoded):
+            return ["lone_surrogate_rejected"]
+        if _has_combining_run(decoded):
+            return ["combining_mark_run_cve_2026_3276"]
+        if "\x00" in decoded:
+            errors.append("null_byte_in_uri")
+        if _RE_PATH_TRAVERSAL.search(decoded):
+            errors.append("path_traversal_in_uri")
+        errors.extend(scan_ingress(decoded, mode="identifier", protected_keys=protected_keys, allow_math_greek=False))
+        return list(dict.fromkeys(errors))
 
     if mode in ("json_key", "identifier"):
         if _RE_TAGS.search(text):
             errors.append("unicode_tag_in_key")
         if _RE_BIDI.search(text):
             errors.append("bidi_override_in_key")
-        if _RE_IGNORABLE_NON_ZWJ.search(text) or "\u200d" in text:
+        if any(is_default_ignorable(ord(c)) for c in text):
             errors.append("invisible_char_in_key")
         if _RE_PUA.search(text):
             errors.append("pua_char_in_key")
         if _RE_VS_ANY.search(text):
             errors.append("variation_selector_in_key")
 
-        # Atomic-segment script check (split on _ - . / :)
         segments = [seg for seg in re.split(r"[_.\-/:]", text) if seg]
         for seg in segments:
             scripts = {_char_script(c) for c in seg if _char_script(c) != "COMMON"}
@@ -233,7 +270,7 @@ def scan_ingress(
         errors.append("unicode_tag_smuggling")
     if _RE_BIDI.search(text):
         errors.append("bidi_override")
-    if _RE_IGNORABLE_NON_ZWJ.search(text):
+    if _has_disallowed_default_ignorable_prose(masked):
         errors.append("default_ignorable_smuggling")
     if _RE_PUA.search(text):
         errors.append("private_use_area_smuggling")
@@ -257,7 +294,6 @@ def scan_ingress(
         errors.append("latex_block_smuggling")
     _check_gfm_refs(text, errors)
 
-    # Atomic-segment mixed-script check (allows bilingual Greek+Latin prose and math symbols)
     for tok in _RE_ATOMIC_SPLIT.split(masked):
         if not tok:
             continue
