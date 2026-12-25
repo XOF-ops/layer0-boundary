@@ -118,6 +118,9 @@ def jcs_dumps(obj: Any) -> bytes:
     raise TypeError(f"Unsupported type for RFC 8785 JCS: {type(obj).__name__}")
 
 
+canonicalize_jcs = jcs_dumps
+
+
 def jcs_sha256(obj: Any) -> str:
     """Return lowercase hex SHA-256 over strict RFC 8785 JCS bytes."""
     return hashlib.sha256(jcs_dumps(obj)).hexdigest()

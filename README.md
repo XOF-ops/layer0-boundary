@@ -1,26 +1,37 @@
 # layer0-boundary
 
-Zero-dependency pure-stdlib Python (`>=3.10`) primitives for **Layer-0 Structural Containment & Effect Binding** across agent tool boundaries, MCP servers, GitHub Actions, and evaluation harnesses.
+Deterministic, zero-dependency wire/payload canonicalization (RFC 8785 JCS) and structural boundary enforcement for AI-control harnesses and MCP tools—not a probabilistic classifier, identity PKI, or capabilities enhancer.
 
-> **Namespace note:** Published under `layer0-boundary` rather than `agentboundary` to avoid collision with `levainhq/levain` (`--format agentboundary`) and the 2026 counterfactual evaluation paper of that name. No affiliation.
+Pure Python standard library (`>=3.10`, zero runtime dependencies; optional `mcp>=2.4.1,<3.0` integration requires Python `>=3.11`). Uses stdlib `json` rather than C/Rust parsers with key-cache hash-collision risks (immune to the December 2026 `orjson` key-cache collision issue).
 
-## Threat Model (Precise Scope)
+> **Namespace note:** Published under `layer0-boundary` rather than `agentboundary` to avoid collision with `levainhq/levain` (`--format agentboundary`) and unrelated standards slides. No affiliation.
 
-Input filtering alone is **not** a complete prompt-injection defense against adaptive semantic attacks (see Nasr et al., 2025, `arXiv:2510.09023`). `layer0-boundary` implements deterministic, non-persuadable structural invariants that complement semantic control-flow separation (e.g., CaMeL, dual-LLM planners, or human review):
+## Components
 
-1. **Strict RFC 8785 JCS & hash-chained envelopes (`envelope.py`):** UTF-16BE key sorting (§3.2.3), ECMA-262 §7.1.12.1 IEEE-754 float serialization, `-0.0 -> 0`, lone-surrogate / non-finite / duplicate-key / non-string-key / I-JSON safe-int rejections.
-2. **Dual-context Unicode 18.0 / UTS #39 Rev 34 ingress (`ingress.py`):**
-   - `mode="json_key"` / `"identifier"`: zero-invisible policy + casefolded `internalSkeleton` collision checks + opt-in scientific math Greek segment profile + CVE-2026-3276 combining-mark guard.
-   - `mode="markdown_prose"`: exact 3-entry UTS #51 RGI UK flag allowlist (`gbeng`, `gbsct`, `gbwls`), contextual Emoji ZWJ, Unicode 18.0 §3.6.2 chained variation-selector run blocking, atomic-segment script checking, CommonMark §4.7 unused/duplicate reference link rejection, BiDi/control-tag/HTML/RCE detectors.
-3. **Digest-pinned effect binding & disjoint trust diode (`attest.py`):** Constant-time `/admit sha256:<16..64-hex>` attestation + disjoint `UntrustedRecord` / `TrustedRecord` types + stateless 160-char imperative-rejecting distillation diode.
-4. **Closed-schema DTO egress (`egress.py`):** Positive allowlist projection (`additionalProperties: false`), multi-dialect tool-syntax / credential-shape / non-finite / Zero-Echo fail-closed checks.
-5. **Belief-collapse canary gate (`canary.py`):** Isolated private-vs-public probe promotion gate referencing Huang et al. (Oct 2026, `arXiv:2610.22138`).
+1. **Strict RFC 8785 JCS & hash-chained envelopes (`envelope.py`):** UTF-16BE key sorting (§3.2.3), ECMA-262 IEEE-754 float serialization, `-0.0 -> 0`, and strict I-JSON rejection of all 6 edge classes (lone surrogates in strings/keys, non-string keys, unsafe integers outside `±(2^53 - 1)`, duplicate JSON keys, and `NaN`/`Infinity`/`-Infinity`).
+2. **Vendored Unicode 18.0.0 / UTS #39 Rev 34 dual-context ingress (`ingress.py` + `_unicode_tables.py`):**
+   - Generated deterministically by `scripts/generate_unicode_tables.py` (`Default_Ignorable_Code_Point` ranges + UTS #39 `MA` confusables with SHA-256 provenance).
+   - `mode="json_key"` / `"identifier"` / `"uri"`: zero-invisible policy, recursive percent-decoding for URIs (stops `files://payroll%2Ecsv` pre-decode bypasses), casefolded confusable skeleton collision checks, and `Mn`/`Me` combining-mark run cap (`> 4`, CVE-2026-3276 guard).
+   - `mode="markdown_prose"`: exact 3-entry UTS #51 RGI UK flag allowlist (`gbeng`, `gbsct`, `gbwls`), contextual Emoji ZWJ, UTS #39 §3.6.2 chained variation-selector blocking, atomic-segment script checking (allows Greek+Latin technical prose & math Greek symbols), and CommonMark §4.7 unused/duplicate GFM reference-link rejection.
+3. **Composite 3-hook MCP Python SDK v2.4.1+ adapter (`mcp_v2.py`):**
+   - **Hook 1 (Raw wire):** `Layer0RawJSONASGIMiddleware` + `validate_stdio_frame` catch duplicate keys, `NaN`/`Infinity`, invalid UTF-8, and lone surrogates *before* `StreamableHTTPServerTransport` calls permissive `pydantic_core.from_json(body)`.
+   - **Hook 2 (Stable):** `Layer0ToolExtension.intercept_tool_call(params, ctx, call_next)` enforces post-decode URI/arg checks, fail-closed `CallToolResult` allowlisting, dual `content` + `structured_content` validation, and `MCPError` routing to host app (`is_error=True` reserved strictly for benign output capping).
+   - **Hook 3 (Provisional shim):** `Layer0MethodMiddleware` (`cache_scope="private"` on `on_list_tools`, `ctx.with_meta(...)` avoiding `#3944` stale snapshots, zero mutations during `initialize`) + `Layer0OutgoingMiddleware` (live permission & egress filtering on mid-flight notifications). Note: enable `validate_token_resource=True` explicitly for OAuth servers.
+4. **Digest-pinned effect binding & closed-schema egress (`attest.py`, `egress.py`, `canary.py`):** Constant-time `/admit sha256:<16..64-hex>` verification, disjoint `UntrustedRecord` / `TrustedRecord` types, positive-allowlist DTO compiler (`additionalProperties: false`), and isolated private-vs-public belief canary gate (Huang et al., Oct 2026, `arXiv:2610.22138`).
 
-## Minimal Integrations (<30 LOC)
+## Out-of-Scope / Adaptive-Bypass Box
 
-- `recipes/mcp_v2_middleware.py` — Official MCP Python SDK v2 (`MCPServer` + `MethodMiddleware.on_call_tool`)
-- `recipes/inspect_ai_hooks.py` — UK AISI Inspect AI (`@approver`, `@reviewer`, `@solver`, `@scorer`)
-- `recipes/github_actions_admit.yml` — Digest-pinned `issue_comment` OIDC gate
+Input/structural filtering alone is **not** a complete prompt-injection defense against adaptive semantic attacks (see Nasr et al., 2025, `arXiv:2510.09023`). In our structural-vs-semantic evaluation, pure natural-language social-engineering paraphrases without structural anomalies achieved **`0/10` catch rate** at Layer-0 — by design. Pair `layer0-boundary` with control-flow separation, human-pinned attestation, or isolated oversight monitors.
+
+## Related Ecosystems Credited
+
+Complements **OWASP `agent-memory-guard`** (ASI01–ASI10), **DeepMind CaMeL** (dual-LLM capability separation), **Meta LlamaFirewall / NVIDIA NeMo Guardrails** (semantic/neural layers), and **UK AISI Inspect AI** (evaluation harness hooks).
+
+## Examples
+
+- `examples/mcp_v2_server.py` — Composite 3-hook MCP v2.4.1+ server wiring
+- `examples/inspect_ai_hook.py` — Inspect AI `@approver`, `@reviewer`, and `BeliefDivergenceProbe`
+- `examples/github_actions_attest.py` — Stateless pure-stdlib GitHub Issue `/admit sha256:` verifier
 
 ## License
 
