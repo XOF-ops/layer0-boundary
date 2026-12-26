@@ -58,9 +58,11 @@ Six pre-publication claims from a 10-month longitudinal multi-agent telemetry au
 ## Examples
 
 - `examples/showcase_problem.py` — Zero-install 15-second demo of all 3 failure modes + 40-case summary
-- `examples/mcp_v2_server.py` — Composite 3-hook MCP v2.4.1+ server wiring
-- `examples/inspect_ai_hook.py` — Inspect AI `@approver`, `@reviewer`, and `BeliefDivergenceProbe`
+- `examples/mcp_v2_server.py` — Live 3-hook MCP v2.4.1+ server wiring (`make_sdk_extension`, `make_sdk_method_middleware`, `make_sdk_outgoing_middleware`, `Layer0RawJSONASGIMiddleware`)
+- `examples/inspect_ai_hook.py` — Real-SDK Inspect AI `Approver` + fail-closed `Reviewer` (`make_inspect_approver`, `make_inspect_reviewer`) and `BeliefDivergenceProbe`
 - `examples/github_actions_attest.py` — Stateless pure-stdlib GitHub Issue `/admit sha256:` verifier
+
+Real-SDK CI runs live `mcp>=2.4.1` and `inspect-ai>=0.3.298` suites on Python `3.12` and `3.13` alongside the untouched zero-dependency core matrix (`3.10`, `3.12`, `3.13`).
 
 ## License
 

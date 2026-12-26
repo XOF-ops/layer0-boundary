@@ -24,19 +24,25 @@ from .envelope import (
     verify_envelope,
 )
 from .ingress import decode_uri_canonical, internal_skeleton, scan_ingress
+from .inspect_adapter import make_inspect_approver, make_inspect_reviewer
 from .mcp_v2 import (
+    DEFAULT_EXTENSION_ID,
     BoundaryMCPError,
     Layer0MethodMiddleware,
     Layer0OutgoingMiddleware,
     Layer0RawJSONASGIMiddleware,
     Layer0ToolExtension,
     jsonrpc_parse_error_frame,
+    make_sdk_extension,
+    make_sdk_method_middleware,
+    make_sdk_outgoing_middleware,
     validate_stdio_frame,
 )
 
 __all__ = [
     "AttestationError",
     "BoundaryMCPError",
+    "DEFAULT_EXTENSION_ID",
     "DistilledClaim",
     "EgressViolation",
     "INT_MAX",
@@ -61,6 +67,11 @@ __all__ = [
     "jcs_loads_strict",
     "jcs_sha256",
     "jsonrpc_parse_error_frame",
+    "make_inspect_approver",
+    "make_inspect_reviewer",
+    "make_sdk_extension",
+    "make_sdk_method_middleware",
+    "make_sdk_outgoing_middleware",
     "parse_trusted_record",
     "parse_untrusted_record",
     "scan_ingress",

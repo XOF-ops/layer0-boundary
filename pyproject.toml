@@ -23,7 +23,13 @@ classifiers = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
-mcp = ["mcp>=2.4.1,<3.0; python_version >= '3.11'"]
+mcp = [
+    "mcp>=2.4.1,<3.0; python_version>='3.11'",
+    "httpx>=0.27; python_version>='3.11'",
+]
+inspect = [
+    "inspect-ai>=0.3.298; python_version>='3.11'",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
