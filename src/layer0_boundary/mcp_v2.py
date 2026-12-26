@@ -8,7 +8,7 @@ dependencies (lazy ``importlib`` factories wire real SDK base classes and
      catches duplicate JSON keys, ``NaN``/``Infinity``, invalid UTF-8, lone
      surrogates, and unsafe ints BEFORE ``StreamableHTTPServerTransport`` invokes
      permissive ``pydantic_core.from_json(body)`` (``streamable_http.py:592``).
-  2. Non-provisional ``make_sdk_extension(...)`` / ``Layer0ToolExtension``
+  2. SEP-3371 Extension (provisional in ``mcp 2.4.1``) ``make_sdk_extension(...)`` / ``Layer0ToolExtension``
      enforces post-decode URI/argument scans, recursive ``math.isfinite()``,
      fail-closed ``CallToolResult`` allowlisting, strict ``additionalProperties:
      false`` (``unlisted_fields:...``), dual ``content`` + ``structured_content``
@@ -19,7 +19,7 @@ dependencies (lazy ``importlib`` factories wire real SDK base classes and
      ``allowed_tools_fn`` check closing ``#3630`` direct-call bypass),
      ``resources/read``, ``prompts/get``, and mid-flight notifications; never
      defines ``on_initialize`` (prohibited by ``MethodMiddleware.__init_subclass__``);
-     uses ``ctx.with_meta(...)`` (avoiding issue #3944 stale-snapshot bugs).
+     uses ``ctx.with_meta(...)`` per the MCP v2 middleware metadata contract.
 
 Note on OAuth: ``mcp>=2.4.1`` ships ``validate_token_resource`` disabled by
 default; enable ``validate_token_resource=True`` explicitly in server config.
@@ -228,7 +228,14 @@ def _validate_content_blocks(
 
 
 class Layer0ToolExtension:
-    """Hook 2: Core logic for stable ``Extension.intercept_tool_call`` adapter."""
+    """Hook 2: SEP-3371 Extension (provisional in mcp 2.4.1) ``intercept_tool_call`` core.
+
+    Scope note: ``require_admit_digest=True`` enforces payload-to-digest TOCTOU
+    binding only and does NOT authenticate who approved—a standalone client can
+    compute the digest itself unless the host server separately enforces approver
+    identity (e.g., an authenticated human principal, GitHub ``OWNER`` check, or
+    out-of-band signature).
+    """
 
     def __init__(
         self,
@@ -328,8 +335,8 @@ class Layer0MethodMiddleware:
     """Hook 3a (Provisional): multi-surface MCP v2.4.x ``MethodMiddleware`` logic.
 
     - Never defines ``on_initialize`` (prohibited by ``MethodMiddleware.__init_subclass__``).
-    - Uses ``ctx.with_meta(...)`` instead of ``dataclasses.replace(ctx, params=...)``
-      to avoid issue #3944 stale ``ctx.meta`` snapshots.
+    - Uses ``ctx.with_meta(...)`` per the MCP v2 middleware metadata contract
+      rather than mutating or replacing ``ctx`` fields ad hoc.
     - Sets ``cache_scope="private"`` on ``on_list_tools``.
     - Independently enforces ``allowed_tools_fn`` inside ``on_call_tool`` to close
       the ``mcp>=2.4.0`` ``#3630`` direct-call bypass when ``tools/list`` is skipped.
