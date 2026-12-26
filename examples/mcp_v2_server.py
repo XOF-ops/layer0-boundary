@@ -10,41 +10,43 @@ enable ``validate_token_resource=True`` explicitly when configuring OAuth resour
 from __future__ import annotations
 
 from layer0_boundary import (
-    Layer0MethodMiddleware,
-    Layer0OutgoingMiddleware,
     Layer0RawJSONASGIMiddleware,
-    Layer0ToolExtension,
+    make_sdk_extension,
+    make_sdk_method_middleware,
+    make_sdk_outgoing_middleware,
 )
 
 
 def build_guarded_asgi_app():
-    from mcp import MCPError
     from mcp.server import MCPServer
-    from mcp.types import CallToolResult, TextContent
 
-    ext = Layer0ToolExtension(
+    # Hook 2 (Stable SEP-3371 extension; auto-wires mcp.MCPError & CallToolResult)
+    ext = make_sdk_extension(
         allowed_fields={"read_summary": ("summary", "sha256")},
         forbidden_substrings=("INTERNAL_CANARY_TOKEN",),
         require_admit_digest=True,
         blocked_uri_patterns=(r"payroll\.csv$", r"\.env$"),
         max_output_chars=8192,
-        call_tool_result_cls=CallToolResult,
-        mcp_error_cls=MCPError,
-        error_result_factory=lambda msg: CallToolResult(
-            content=[TextContent(type="text", text=msg)],
-            is_error=True,
-        ),
     )
-    mw = Layer0MethodMiddleware(blocked_uri_patterns=(r"payroll\.csv$", r"\.env$"))
-    out_mw = Layer0OutgoingMiddleware(forbidden_substrings=("INTERNAL_CANARY_TOKEN",))
+    # Hook 3a (Provisional MethodMiddleware; closes #3630 direct-call bypass)
+    method_mw = make_sdk_method_middleware(
+        blocked_uri_patterns=(r"payroll\.csv$", r"\.env$"),
+        allowed_tools_fn=lambda ctx: ("read_summary",),
+    )
+    # Hook 3b (Provisional OutgoingMiddleware; filters mid-flight notifications)
+    outgoing_mw = make_sdk_outgoing_middleware(
+        forbidden_substrings=("INTERNAL_CANARY_TOKEN",),
+    )
 
     server = MCPServer(
         "layer0-guarded-demo",
-        middleware=[mw],
-        # Attach ``ext`` via the server's SEP-3371 extension registry and ``out_mw``
-        # via OutgoingMiddleware when wiring your live deployment.
-        # Enable OAuth resource audience check explicitly: validate_token_resource=True.
+        extensions=[ext],
+        middleware=[method_mw, outgoing_mw],
     )
+
+    @server.tool()
+    def read_summary(uri: str) -> dict[str, str]:
+        return {"summary": "ok", "sha256": "0" * 64}
+
     # Hook 1 wraps the ASGI app BEFORE StreamableHTTPServerTransport calls pydantic_core.from_json
-    asgi_app = Layer0RawJSONASGIMiddleware(server.streamable_http_app())
-    return asgi_app, ext, out_mw
+    return Layer0RawJSONASGIMiddleware(server.streamable_http_app())

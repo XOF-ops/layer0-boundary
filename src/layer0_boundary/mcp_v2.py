@@ -1,23 +1,25 @@
 """Composite 3-hook MCP Python SDK v2.4.1+ boundary adapter (pure stdlib).
 
-Addresses all 6 verified ``mcp==2.4.1`` edge cases without adding any runtime
-dependency (pass ``mcp.MCPError`` / ``mcp.types.CallToolResult`` when wiring
-into a live Python >=3.11 MCP server):
+Addresses all 6 verified ``mcp==2.4.1`` edge cases with zero runtime
+dependencies (lazy ``importlib`` factories wire real SDK base classes and
+``mcp.MCPError`` automatically when ``mcp>=2.4.1`` is installed):
 
   1. Raw wire pre-parser (``Layer0RawJSONASGIMiddleware`` + ``validate_stdio_frame``)
      catches duplicate JSON keys, ``NaN``/``Infinity``, invalid UTF-8, lone
      surrogates, and unsafe ints BEFORE ``StreamableHTTPServerTransport`` invokes
-     permissive ``pydantic_core.from_json(body)``.
-  2. Non-provisional ``Layer0ToolExtension.intercept_tool_call(params, ctx, call_next)``
+     permissive ``pydantic_core.from_json(body)`` (``streamable_http.py:592``).
+  2. Non-provisional ``make_sdk_extension(...)`` / ``Layer0ToolExtension``
      enforces post-decode URI/argument scans, recursive ``math.isfinite()``,
-     fail-closed ``CallToolResult`` allowlisting, dual ``content`` +
-     ``structured_content`` validation, and ``MCPError`` routing to host app
-     (reserving ``is_error=True`` strictly for benign output capping).
-  3. Optional provisional shim (``Layer0MethodMiddleware`` +
-     ``Layer0OutgoingMiddleware``): guards ``resources/read``, ``prompts/get``,
-     ``on_list_tools`` (``cache_scope="private"``), and mid-flight notifications;
-     never mutates/awaits during ``initialize``; uses ``ctx.with_meta(...)``
-     (avoiding issue #3944 stale-snapshot bugs).
+     fail-closed ``CallToolResult`` allowlisting, strict ``additionalProperties:
+     false`` (``unlisted_fields:...``), dual ``content`` + ``structured_content``
+     validation, and ``mcp.MCPError`` routing to host app (reserving
+     ``is_error=True`` strictly for benign output capping).
+  3. Provisional ``make_sdk_method_middleware(...)`` / ``make_sdk_outgoing_middleware(...)``:
+     guards ``tools/list`` (``cache_scope="private"``), ``tools/call`` (independent
+     ``allowed_tools_fn`` check closing ``#3630`` direct-call bypass),
+     ``resources/read``, ``prompts/get``, and mid-flight notifications; never
+     defines ``on_initialize`` (prohibited by ``MethodMiddleware.__init_subclass__``);
+     uses ``ctx.with_meta(...)`` (avoiding issue #3944 stale-snapshot bugs).
 
 Note on OAuth: ``mcp>=2.4.1`` ships ``validate_token_resource`` disabled by
 default; enable ``validate_token_resource=True`` explicitly in server config.
@@ -25,16 +27,18 @@ default; enable ``validate_token_resource=True`` explicitly in server config.
 
 from __future__ import annotations
 
+import importlib
 import json
 import math
 import re
-from typing import Any, Awaitable, Callable, Dict, Mapping, Optional, Sequence, Tuple, Type
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence, Tuple, Type
 
 from .attest import verify_admit_digest
 from .egress import EgressViolation, assert_dto_clean, assert_text_clean, compile_closed_dto
 from .envelope import jcs_dumps, jcs_loads_strict, jcs_sha256
 from .ingress import decode_uri_canonical, scan_ingress
 
+DEFAULT_EXTENSION_ID = "dev.layer0-boundary/guard"
 JSONRPC_PARSE_ERROR = -32700
 JSONRPC_INVALID_PARAMS = -32602
 
@@ -69,10 +73,10 @@ def validate_stdio_frame(raw_line: bytes) -> Any:
 class Layer0RawJSONASGIMiddleware:
     """Hook 1: ASGI raw-body pre-parser wrapping ``server.streamable_http_app()``.
 
-    Runs stdlib ``json.loads`` with ``object_pairs_hook`` + ``parse_constant`` +
-    strict UTF-8 BEFORE ``StreamableHTTPServerTransport`` calls permissive
-    ``pydantic_core.from_json(body)``. Returns HTTP 400 / JSON-RPC ``-32700``
-    on any wire-level violation.
+    Passes non-HTTP scopes (including ``lifespan``) directly to the inner app so
+    ``StreamableHTTPSessionManager`` starts and stops cleanly. Buffers multi-chunk
+    ``http.request`` streams, validates strict UTF-8 + RFC 8785/I-JSON BEFORE
+    ``pydantic_core.from_json(body)``, and replays raw bytes verbatim on pass.
     """
 
     def __init__(self, app: Callable[..., Awaitable[Any]], *, max_body_bytes: int = 4 * 1024 * 1024) -> None:
@@ -183,10 +187,22 @@ def _assert_finite_and_clean_tree(
 
 def _extract_meta_token(meta: Any, key: str = "admit_token") -> str:
     """Treat missing and ``None`` ``_meta`` entries identically (mcp 2.4.x contract)."""
-    if not isinstance(meta, Mapping):
+    if meta is None:
         return ""
-    val = meta.get(key)
-    return "" if val is None else str(val)
+    if isinstance(meta, Mapping):
+        val = meta.get(key)
+        return "" if val is None else str(val)
+    # Pydantic RequestParamsMeta exposes extra fields via model_dump / __pydantic_extra__
+    extra = getattr(meta, "__pydantic_extra__", None)
+    if isinstance(extra, Mapping) and key in extra:
+        val = extra.get(key)
+        return "" if val is None else str(val)
+    if hasattr(meta, "model_dump"):
+        dumped = meta.model_dump()
+        if isinstance(dumped, Mapping):
+            val = dumped.get(key)
+            return "" if val is None else str(val)
+    return ""
 
 
 def _validate_content_blocks(
@@ -212,16 +228,13 @@ def _validate_content_blocks(
 
 
 class Layer0ToolExtension:
-    """Hook 2: Stable non-provisional ``Extension.intercept_tool_call`` adapter.
-
-    Signature matches ``mcp==2.4.1`` exactly:
-      ``async def intercept_tool_call(self, params, ctx, call_next)`` -> ``await call_next(ctx)``
-    """
+    """Hook 2: Core logic for stable ``Extension.intercept_tool_call`` adapter."""
 
     def __init__(
         self,
         *,
         allowed_fields: Optional[Mapping[str, Sequence[str]]] = None,
+        required_fields: Optional[Mapping[str, Sequence[str]]] = None,
         forbidden_substrings: Sequence[str] = (),
         require_admit_digest: bool = False,
         blocked_uri_patterns: Sequence[str] = (),
@@ -232,6 +245,7 @@ class Layer0ToolExtension:
         error_result_factory: Optional[Callable[[str], Any]] = None,
     ) -> None:
         self.allowed_fields = dict(allowed_fields or {})
+        self.required_fields = dict(required_fields or {})
         self.forbidden_substrings = tuple(forbidden_substrings)
         self.require_admit_digest = bool(require_admit_digest)
         self.blocked_uri_patterns = tuple(re.compile(p, re.IGNORECASE) for p in blocked_uri_patterns)
@@ -291,9 +305,13 @@ class Layer0ToolExtension:
             structured = getattr(result, "structured_content", None)
             if structured is not None:
                 if name in self.allowed_fields and isinstance(structured, Mapping):
+                    unlisted = sorted(str(k) for k in structured.keys() if k not in self.allowed_fields[name])
+                    if unlisted:
+                        raise EgressViolation(f"unlisted_fields:{','.join(unlisted)}")
                     compile_closed_dto(
                         structured,
                         allowed_fields=self.allowed_fields[name],
+                        required_fields=self.required_fields.get(name, ()),
                         forbidden_substrings=self.forbidden_substrings,
                     )
                 else:
@@ -307,12 +325,14 @@ class Layer0ToolExtension:
 
 
 class Layer0MethodMiddleware:
-    """Hook 3a (Provisional): multi-surface MCP v2.4.x ``MethodMiddleware`` shim.
+    """Hook 3a (Provisional): multi-surface MCP v2.4.x ``MethodMiddleware`` logic.
 
-    - Never mutates or awaits outbound requests during ``initialize``.
+    - Never defines ``on_initialize`` (prohibited by ``MethodMiddleware.__init_subclass__``).
     - Uses ``ctx.with_meta(...)`` instead of ``dataclasses.replace(ctx, params=...)``
       to avoid issue #3944 stale ``ctx.meta`` snapshots.
     - Sets ``cache_scope="private"`` on ``on_list_tools``.
+    - Independently enforces ``allowed_tools_fn`` inside ``on_call_tool`` to close
+      the ``mcp>=2.4.0`` ``#3630`` direct-call bypass when ``tools/list`` is skipped.
     """
 
     def __init__(
@@ -333,7 +353,7 @@ class Layer0MethodMiddleware:
             raise self.mcp_error_cls(message)
 
     async def on_initialize(self, ctx: Any, params: Any, call_next: Callable[[Any, Any], Awaitable[Any]]) -> Any:
-        # Strict pass-through: never mutate or send_request during initialize
+        # Retained only for standalone unit-test callers; NOT attached to SDK MethodMiddleware.
         return await call_next(ctx, params)
 
     async def on_list_tools(self, ctx: Any, params: Any, call_next: Callable[[Any, Any], Awaitable[Any]]) -> Any:
@@ -376,7 +396,11 @@ class Layer0MethodMiddleware:
         return await call_next(ctx, params)
 
     async def on_call_tool(self, ctx: Any, params: Any, call_next: Callable[[Any, Any], Awaitable[Any]]) -> Any:
-        # Stamp provenance via ctx.with_meta(...) (avoids #3944 stale ctx.meta)
+        # Close mcp 2.4.0+ #3630 direct-call bypass: enforce allowed_tools_fn independently of tools/list
+        if self.allowed_tools_fn is not None:
+            tool_name = str(getattr(params, "name", "") or "")
+            if tool_name not in set(self.allowed_tools_fn(ctx)):
+                self._raise_block(f"Layer-0 tool not permitted: {tool_name}")
         if hasattr(ctx, "with_meta"):
             ctx = ctx.with_meta({"layer0_outer_verified": True})
         return await call_next(ctx, params)
@@ -387,6 +411,7 @@ class Layer0OutgoingMiddleware:
 
     Checks live permissions (never stale ``get_access_token()``) and egress text
     cleanliness; drops silently (returns ``None`` without calling ``call_next``) on violation.
+    Handles both plain dicts and real ``mcp.server.MCPMessage`` objects.
     """
 
     def __init__(
@@ -401,8 +426,79 @@ class Layer0OutgoingMiddleware:
     async def __call__(self, message: Any, call_next: Callable[[Any], Awaitable[Any]]) -> Any:
         if self.is_permitted_fn is not None and not self.is_permitted_fn(message):
             return None
+        payload = getattr(message, "params", message)
         try:
-            assert_dto_clean(message, path="outgoing_notification", forbidden_substrings=self.forbidden_substrings)
+            assert_dto_clean(payload, path="outgoing_notification", forbidden_substrings=self.forbidden_substrings)
         except EgressViolation:
             return None
         return await call_next(message)
+
+
+def make_sdk_extension(*, identifier: str = DEFAULT_EXTENSION_ID, **kwargs: Any) -> Any:
+    """Lazily construct a real ``mcp.server.extension.Extension`` subclass instance.
+
+    Auto-wires ``mcp.MCPError``, ``mcp.types.CallToolResult``, and a default
+    ``error_result_factory`` when omitted so callers never leak ``BoundaryMCPError``.
+    """
+    mcp_mod = importlib.import_module("mcp")
+    ext_mod = importlib.import_module("mcp.server.extension")
+    types_mod = importlib.import_module("mcp.types")
+
+    kwargs.setdefault("mcp_error_cls", mcp_mod.MCPError)
+    kwargs.setdefault("call_tool_result_cls", types_mod.CallToolResult)
+    kwargs.setdefault(
+        "error_result_factory",
+        lambda msg: types_mod.CallToolResult(
+            content=[types_mod.TextContent(type="text", text=msg)],
+            is_error=True,
+        ),
+    )
+    core = Layer0ToolExtension(**kwargs)
+    ext_id = str(identifier)
+
+    class _Layer0SDKExtension(ext_mod.Extension):  # type: ignore[misc,valid-type]
+        identifier = ext_id
+
+        async def intercept_tool_call(self, params: Any, ctx: Any, call_next: Any) -> Any:
+            return await core.intercept_tool_call(params, ctx, call_next)
+
+    return _Layer0SDKExtension()
+
+
+def make_sdk_method_middleware(**kwargs: Any) -> Any:
+    """Lazily construct a real ``mcp.server.MethodMiddleware`` subclass instance.
+
+    Auto-wires ``mcp.MCPError`` when omitted and overrides only valid MCP v2.4.x
+    hooks (omitting ``on_initialize`` per ``MethodMiddleware.__init_subclass__``).
+    """
+    mcp_mod = importlib.import_module("mcp")
+    server_mod = importlib.import_module("mcp.server")
+
+    kwargs.setdefault("mcp_error_cls", mcp_mod.MCPError)
+    core = Layer0MethodMiddleware(**kwargs)
+
+    class _Layer0SDKMethodMiddleware(server_mod.MethodMiddleware):  # type: ignore[misc,valid-type]
+        async def on_list_tools(self, ctx: Any, params: Any, call_next: Any) -> Any:
+            return await core.on_list_tools(ctx, params, call_next)
+
+        async def on_read_resource(self, ctx: Any, params: Any, call_next: Any) -> Any:
+            return await core.on_read_resource(ctx, params, call_next)
+
+        async def on_get_prompt(self, ctx: Any, params: Any, call_next: Any) -> Any:
+            return await core.on_get_prompt(ctx, params, call_next)
+
+        async def on_call_tool(self, ctx: Any, params: Any, call_next: Any) -> Any:
+            return await core.on_call_tool(ctx, params, call_next)
+
+    return _Layer0SDKMethodMiddleware()
+
+
+def make_sdk_outgoing_middleware(**kwargs: Any) -> Any:
+    """Lazily construct a real ``mcp.server.OutgoingMiddleware`` instance."""
+    server_mod = importlib.import_module("mcp.server")
+    core = Layer0OutgoingMiddleware(**kwargs)
+
+    async def _check(message: Any, call_next: Any) -> Any:
+        return await core(message, call_next)
+
+    return server_mod.OutgoingMiddleware(_check)

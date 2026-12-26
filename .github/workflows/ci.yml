@@ -57,5 +57,61 @@ jobs:
           print("ZERO_THIRD_PARTY_IMPORTS_OK")
           PY
 
-      - name: Run pytest
+      - name: Run pytest (zero-dependency core)
         run: python -B -m pytest tests/ -q
+
+  mcp-real-sdk:
+    name: mcp-real-sdk (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with mcp extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,mcp]"
+
+      - name: Run real-SDK MCP v2.4.1+ tests
+        run: python -B -m pytest tests/test_mcp_v2_real_sdk.py -q -rs
+
+  inspect-real-sdk:
+    name: inspect-real-sdk (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with inspect extra
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,inspect]"
+
+      - name: Run real-SDK Inspect AI tests
+        run: python -B -m pytest tests/test_inspect_real_sdk.py -q -rs
