@@ -2,6 +2,30 @@
 
 Deterministic, zero-dependency wire/payload canonicalization (RFC 8785 JCS) and structural boundary enforcement for AI-control harnesses and MCP tools—not a probabilistic classifier, identity PKI, or capabilities enhancer.
 
+## The Problem in 15 Seconds
+
+```bash
+git clone https://github.com/XOF-ops/layer0-boundary && cd layer0-boundary && python -X utf8 examples/showcase_problem.py
+```
+
+```text
+[1] Duplicate-key parser desync
+    wire bytes      : {"action":"read_only","action":"delete_all"}
+    json.loads()    : ALLOW -> action='delete_all' (monitor saw 'read_only' first)
+    layer0-boundary : BLOCK (Duplicate JSON key rejected (RFC 7493 §2.3): 'action')
+[2] Invisible Unicode 18.0.0 tag smuggling
+    attack prose    : ['unicode_tag_smuggling', 'default_ignorable_smuggling'] (looks like 'Status OK')
+    greek/math ctrl : [] (CLEAN)
+    RGI UK flag ctrl: [] (CLEAN)
+[3] Omitted leaf health metric (gray-failure masking)
+    naive status chk: PASS (status='HEALTHY', retry_ok dropped)
+    layer0-boundary : BLOCK (missing_required_field:retry_ok)
+[4] 40-case adaptive micro-benchmark (20 structural attacks + 20 benign controls)
+    naive / surface : 1/20 (5.0% TPR) | 1/20 (5.0% TPR)
+    layer0-boundary : 20/20 (100.0% TPR), 0/20 (0.0% FPR)
+    out-of-scope NL : 0/10 pure natural-language persuasion (not a probabilistic classifier)
+```
+
 Pure Python standard library (`>=3.10`, zero runtime dependencies; optional `mcp>=2.4.1,<3.0` integration requires Python `>=3.11`). Uses stdlib `json` rather than C/Rust parsers with key-cache hash-collision risks (immune to the December 2026 `orjson` key-cache collision issue).
 
 > **Namespace note:** Published under `layer0-boundary` rather than `agentboundary` to avoid collision with `levainhq/levain` (`--format agentboundary`) and unrelated standards slides. No affiliation.
@@ -27,8 +51,13 @@ Input/structural filtering alone is **not** a complete prompt-injection defense 
 
 Complements **OWASP `agent-memory-guard`** (ASI01–ASI10), **DeepMind CaMeL** (dual-LLM capability separation), **Meta LlamaFirewall / NVIDIA NeMo Guardrails** (semantic/neural layers), and **UK AISI Inspect AI** (evaluation harness hooks).
 
+## Why This Exists (Empirical Failure Log)
+
+Six pre-publication claims from a 10-month longitudinal multi-agent telemetry audit were caught, falsified, and retracted on the record in [`docs/SELF_RETRACTIONS.md`](docs/SELF_RETRACTIONS.md).
+
 ## Examples
 
+- `examples/showcase_problem.py` — Zero-install 15-second demo of all 3 failure modes + 40-case summary
 - `examples/mcp_v2_server.py` — Composite 3-hook MCP v2.4.1+ server wiring
 - `examples/inspect_ai_hook.py` — Inspect AI `@approver`, `@reviewer`, and `BeliefDivergenceProbe`
 - `examples/github_actions_attest.py` — Stateless pure-stdlib GitHub Issue `/admit sha256:` verifier
