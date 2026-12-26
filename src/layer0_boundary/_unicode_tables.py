@@ -10,10 +10,14 @@ from bisect import bisect_right
 from typing import Dict, Tuple
 
 UNICODE_VERSION = "18.0.0"
+DERIVED_CORE_URL = 'https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt'
 DERIVED_CORE_HEADER = 'DerivedCoreProperties-18.0.0.txt'
+DERIVED_CORE_DATE = 'Date: 2026-08-07, 16:19:42 GMT'
 DERIVED_CORE_SHA256 = '09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9'
+CONFUSABLES_URL = 'https://www.unicode.org/Public/18.0.0/security/confusables.txt'
 CONFUSABLES_HEADER = 'confusables.txt'
-CONFUSABLES_URL = 'https://www.unicode.org/Public/security/latest/confusables.txt'
+CONFUSABLES_DATE = 'Date: 2026-08-06, 01:05:35 GMT'
+CONFUSABLES_VERSION = 'Version: 18.0.0'
 CONFUSABLES_SHA256 = '6ed3ee967c9dfdf6677d563c9985182fbc50a2efb7d6059cd57b2e2ce18f5b92'
 
 DEFAULT_IGNORABLE_RANGES: Tuple[Tuple[int, int], ...] = (
