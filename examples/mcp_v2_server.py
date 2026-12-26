@@ -20,7 +20,7 @@ from layer0_boundary import (
 def build_guarded_asgi_app():
     from mcp.server import MCPServer
 
-    # Hook 2 (Stable SEP-3371 extension; auto-wires mcp.MCPError & CallToolResult)
+    # Hook 2 (SEP-3371 Extension, provisional in mcp 2.4.1; auto-wires mcp.MCPError & CallToolResult)
     ext = make_sdk_extension(
         allowed_fields={"read_summary": ("summary", "sha256")},
         forbidden_substrings=("INTERNAL_CANARY_TOKEN",),

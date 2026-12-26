@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 DERIVED_URL = "https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt"
-CONFUSABLES_URL = "https://www.unicode.org/Public/security/18.0.0/confusables.txt"
+CONFUSABLES_URL = "https://www.unicode.org/Public/18.0.0/security/confusables.txt"
 CONFUSABLES_FALLBACK_URL = "https://www.unicode.org/Public/security/latest/confusables.txt"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +38,16 @@ def _extract_version_header(text: str) -> str:
         s = line.strip()
         if s.startswith("#") and ("DerivedCoreProperties" in s or "confusables" in s or "Version:" in s):
             return s.lstrip("#").strip()
+    return "unknown"
+
+
+def _extract_header_field(text: str, prefix: str) -> str:
+    for line in text.splitlines()[:12]:
+        s = line.strip()
+        if s.startswith("#"):
+            body = s.lstrip("#").strip()
+            if body.startswith(prefix):
+                return body
     return "unknown"
 
 
@@ -109,7 +119,10 @@ def main() -> None:
     derived_sha = hashlib.sha256(derived_bytes).hexdigest()
     conf_sha = hashlib.sha256(conf_bytes).hexdigest()
     derived_hdr = _extract_version_header(derived_text)
+    derived_date = _extract_header_field(derived_text, "Date:")
     conf_hdr = _extract_version_header(conf_text)
+    conf_date = _extract_header_field(conf_text, "Date:")
+    conf_version = _extract_header_field(conf_text, "Version:")
 
     ignorable_ranges = parse_default_ignorable(derived_text)
     confusables = parse_confusables(conf_text)
@@ -129,10 +142,14 @@ def main() -> None:
         "from typing import Dict, Tuple",
         "",
         'UNICODE_VERSION = "18.0.0"',
+        f"DERIVED_CORE_URL = {DERIVED_URL!r}",
         f"DERIVED_CORE_HEADER = {derived_hdr!r}",
+        f"DERIVED_CORE_DATE = {derived_date!r}",
         f"DERIVED_CORE_SHA256 = {derived_sha!r}",
-        f"CONFUSABLES_HEADER = {conf_hdr!r}",
         f"CONFUSABLES_URL = {conf_url_used!r}",
+        f"CONFUSABLES_HEADER = {conf_hdr!r}",
+        f"CONFUSABLES_DATE = {conf_date!r}",
+        f"CONFUSABLES_VERSION = {conf_version!r}",
         f"CONFUSABLES_SHA256 = {conf_sha!r}",
         "",
         "DEFAULT_IGNORABLE_RANGES: Tuple[Tuple[int, int], ...] = (",
